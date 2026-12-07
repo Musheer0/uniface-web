@@ -3,6 +3,7 @@ import type { BlurMethod } from "@blurfield/js"
 
 import {
   clamp,
+  DEFAULT_BLUR_METHOD,
   getGaps,
   MIN_LENGTH,
   type BlurLayer,
@@ -49,7 +50,7 @@ const nextLayerId = () => `layer-${++layerCounter}`
 
 const initialState = {
   faceId: null,
-  blurMethod: "blackout" as BlurMethod,
+  blurMethod: DEFAULT_BLUR_METHOD,
   mediaId: null,
   duration: 0,
   currentTime: 0,
@@ -84,7 +85,7 @@ export const useVideoGenerationStore = create<VideoGenerationState>((set, get) =
     })),
 
   addLayer: () => {
-    const { layers, duration } = get()
+    const { layers, duration, blurMethod } = get()
     const gaps = getGaps(layers, duration)
     if (!gaps.some((gap) => gap.end - gap.start >= MIN_LENGTH)) return null
 
@@ -102,6 +103,7 @@ export const useVideoGenerationStore = create<VideoGenerationState>((set, get) =
           id,
           start: gap.start,
           end: gap.start + Math.min(2, gap.end - gap.start),
+          blurMethod,
         },
       ],
       activeLayerId: id,
@@ -131,10 +133,10 @@ export const useVideoGenerationStore = create<VideoGenerationState>((set, get) =
   },
 
   applyToFullVideo: () => {
-    const { duration } = get()
+    const { duration, blurMethod } = get()
     if (!duration) return
     const id = nextLayerId()
-    set({ layers: [{ id, start: 0, end: duration }], activeLayerId: id })
+    set({ layers: [{ id, start: 0, end: duration, blurMethod }], activeLayerId: id })
   },
 
   initializeFromDuration: (duration) => {
@@ -142,7 +144,7 @@ export const useVideoGenerationStore = create<VideoGenerationState>((set, get) =
     set({
       ...initialState,
       duration,
-      layers: [{ id, start: 0, end: duration }],
+      layers: [{ id, start: 0, end: duration, blurMethod: DEFAULT_BLUR_METHOD }],
       activeLayerId: id,
     })
   },

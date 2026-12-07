@@ -49,7 +49,6 @@ export function VideoGenerationUI({ onDone }: VideoGenerationUIProps) {
         )}
       >
         <VideoPreview
-          focused={generation.submitted}
           status={generation.status}
           progress={generation.progress}
           statusText={generation.statusText}

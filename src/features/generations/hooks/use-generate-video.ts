@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import { useRouter } from "next/navigation"
 import { useMutation } from "@tanstack/react-query"
 
 import { useFileUpload } from "@/features/face/hooks"
@@ -18,14 +19,15 @@ type Options = {
 
 /**
  * Owns the video generation flow: upload the source once per File, then
- * dispatch a normal or timestamp-scoped blur job. A failed generation can be
+ * dispatch a full-video or per-segment blur job. A failed generation can be
  * retried without re-uploading until the user swaps the file.
  */
 export function useGenerateVideo({ timeline, onDone }: Options) {
+  const router = useRouter()
   const file = useFileStore((state) => state.file)
   const clearFile = useFileStore((state) => state.clearFile)
   const faceId = useVideoGenerationStore((state) => state.faceId)
-  const blurMethod = useVideoGenerationStore((state) => state.blurMethod)
+  const resetVideo = useVideoGenerationStore((state) => state.reset)
 
   const { upload, abort, progress, status, error, isBusy } = useFileUpload()
   const trpc = useTRPC()
@@ -39,10 +41,21 @@ export function useGenerateVideo({ timeline, onDone }: Options) {
     useMutation(trpc.generation.generate_video_timestamped.mutationOptions())
 
   const [mediaId, setMediaId] = useState<string | null>(null)
-  const [generationId, setGenerationId] = useState<string | null>(null)
   const [submitted, setSubmitted] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const uploadedFileRef = useRef<File | null>(null)
+  const submittedSuccessfullyRef = useRef(false)
+
+  // Drop the picked file + object URL and all timeline state when the screen
+  // unmounts after a successful submit. Doing it here avoids a flash of the
+  // dropzone while the status-page navigation is still in flight.
+  useEffect(() => {
+    return () => {
+      if (!submittedSuccessfullyRef.current) return
+      clearFile()
+      resetVideo()
+    }
+  }, [clearFile, resetVideo])
 
   // A different File invalidates the uploaded media. Generation failures do
   // not: the id stays in state so a retry goes straight to dispatch.
@@ -61,13 +74,13 @@ export function useGenerateVideo({ timeline, onDone }: Options) {
   const handleCancel = () => {
     abort()
     clearFile()
+    resetVideo()
     onDone()
   }
 
   const handleSubmit = async () => {
     if (busy || submitted || !file) return
     setSubmitError(null)
-    setGenerationId(null)
     setSubmitted(true)
 
     try {
@@ -89,22 +102,33 @@ export function useGenerateVideo({ timeline, onDone }: Options) {
         throw new Error("Add at least one blur layer first.")
       }
 
-      const timeStamps: [number, number][] = layers.map(({ start, end }) => [
+      // Each segment keeps its own blur method; timestamped jobs group
+      // segments by method because the backend applies one method per job.
+      const layerInput = layers.map(({ start, end, blurMethod }) => ({
         start,
         end,
-      ])
-      const input = { media_id: id, face_id: faceId, blur_id: blurMethod }
+        blur_method: blurMethod,
+      }))
+      const input = {
+        media_id: id,
+        face_id: faceId,
+        blur_id: layerInput[0].blur_method,
+      }
 
       // One segment covering the entire video is a plain full-video blur.
       const isFullVideo =
-        timeStamps.length === 1 &&
-        timeStamps[0][0] <= EPSILON &&
-        timeStamps[0][1] >= timeline.duration - EPSILON
+        layerInput.length === 1 &&
+        layerInput[0].start <= EPSILON &&
+        layerInput[0].end >= timeline.duration - EPSILON
 
       const result = isFullVideo
         ? await generate(input)
-        : await generateTimestamp({ ...input, time_stamps: timeStamps })
-      setGenerationId(result.jobId)
+        : await generateTimestamp({ ...input, layers: layerInput })
+      // Upload + dispatch are done — hand off to the status page, which polls
+      // the job until it reaches COMPLETED/FAILED. The unmount cleanup below
+      // clears the local file/timeline state.
+      submittedSuccessfullyRef.current = true
+      router.push(`/generations/status/${result.jobId}`)
     } catch (err) {
       setSubmitted(false)
       // Upload errors are already surfaced by the upload hook.
@@ -125,11 +149,9 @@ export function useGenerateVideo({ timeline, onDone }: Options) {
           ? "Upload complete"
           : status === "error"
             ? "Upload failed"
-            : isGenerating || isGeneratingTimestamp
-              ? "Starting generation…"
-              : file
-                ? `${formatBytes(file.size)} · ${file.type || "file"}`
-                : "Ready to submit"
+            : file
+              ? `${formatBytes(file.size)} · ${file.type || "file"}`
+              : "Ready to submit"
 
   return {
     progress,
@@ -139,7 +161,6 @@ export function useGenerateVideo({ timeline, onDone }: Options) {
     busy,
     isGenerating: isGenerating || isGeneratingTimestamp,
     mediaId,
-    generationId,
     submitError: error ?? submitError,
     submitted,
     statusText,

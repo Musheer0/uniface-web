@@ -116,6 +116,9 @@ export const createGenerationJob = async (params: {
   faceId: string | null;
   isVideo: boolean;
   outputFileName: string;
+  /** `[start, end]` ranges in seconds; empty for a full-video job. */
+  timestamps?: number[][];
+
   source: {
     size: number | null;
     type: string | null;
@@ -128,8 +131,16 @@ export const createGenerationJob = async (params: {
     faceId,
     isVideo,
     outputFileName,
+    timestamps = [],
     source,
   } = params;
+
+  // The column is integer[] but timeline boundaries are fractional seconds.
+  // Store milliseconds so no precision is lost and Postgres accepts the array.
+  const storedTimestamps = timestamps.map(([start, end]) => [
+    Math.round(start * 1000),
+    Math.round(end * 1000),
+  ]);
 
   const [outputMedia] = await db
     .insert(media)
@@ -170,6 +181,7 @@ export const createGenerationJob = async (params: {
         is_video: isVideo,
         output_media_id: outputMedia.id,
         output_object_key: outputKey,
+        timestamps: storedTimestamps,
       })
       .returning();
 

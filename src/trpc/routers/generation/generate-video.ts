@@ -1,7 +1,7 @@
 import { inngest } from "@/inngest/client";
 import {
+  blurVideoLayersSchema,
   blurVideoTimestampSchema,
-  TimestampRangesSchema,
 } from "@/inngest/blur-video-timeastamp.function";
 import { blurVideoSchema } from "@/inngest/blur-video.function";
 import { protectProcedure } from "@/trpc/init";
@@ -42,7 +42,7 @@ export const generate_video = protectProcedure
       userId,
       blurId: input.blur_id,
       inputMediaId: userMedia.id,
-      faceId: null,
+      faceId: faceKey ?? null,
       isVideo: true,
       outputFileName,
       source: { size: userMedia.size, type: userMedia.type },
@@ -75,11 +75,11 @@ export const generate_video = protectProcedure
     }
   });
 
-/** Dispatch a timestamp-scoped video blur job. */
+/** Dispatch a timestamp-scoped video blur job, one method per segment. */
 export const generate_video_timestamped = protectProcedure
   .input(
     generationInputSchema.extend({
-      time_stamps: TimestampRangesSchema,
+      layers: blurVideoLayersSchema,
     }),
   )
   .mutation(async ({ ctx, input }) => {
@@ -99,13 +99,16 @@ export const generate_video_timestamped = protectProcedure
     const outputFileName = `blurred-${userMedia.name}`;
 
     // 2. Create output media + generation sequentially (no transactions).
+    // `blur_type` is a single enum, so it stores the first segment's method;
+    // the authoritative per-segment methods live in `timestamps` + the event.
     const job = await createGenerationJob({
       userId,
-      blurId: input.blur_id,
+      blurId: input.layers[0].blur_method,
       inputMediaId: userMedia.id,
       faceId: input.face_id ?? null,
       isVideo: true,
       outputFileName,
+      timestamps: input.layers.map((layer) => [layer.start, layer.end]),
       source: { size: userMedia.size, type: userMedia.type },
     });
 
@@ -117,7 +120,7 @@ export const generate_video_timestamped = protectProcedure
         user_id: userId,
         video_key: userMedia.object_key,
         ...(faceKey && { face_key: faceKey }),
-        timestamps: input.time_stamps,
+        layers: input.layers,
       });
 
       await inngest.send({

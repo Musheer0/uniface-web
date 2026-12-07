@@ -1,9 +1,14 @@
-/** A time segment to blur. The blur method is global for the whole video. */
+import type { BlurMethod } from "@blurfield/js"
+
+/** A time segment to blur, with its own blur method. */
 export type BlurLayer = {
   id: string
   start: number
   end: number
+  blurMethod: BlurMethod
 }
+
+export const DEFAULT_BLUR_METHOD: BlurMethod = "blackout"
 
 export type DragMode = "start" | "end" | "move"
 

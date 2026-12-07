@@ -143,6 +143,9 @@ import { sql } from "drizzle-orm";
 export const generation = pgTable("generation", {
   id: text("id").primaryKey().$defaultFn(() => createId()),
 
+  // cuid2 ids are hashed, so they cannot be used for chronological ordering.
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+
   blur_type: blur_method_enum().notNull(),
 
   face_id: text("face_id").references(() => face.id, {
@@ -153,6 +156,7 @@ export const generation = pgTable("generation", {
     .notNull()
     .references(() => media.id, { onDelete: "cascade" }),
 
+  /** `[start, end]` ranges in milliseconds (integer[] cannot hold fractions). */
   timestamps: integer()
     .array()
     .$type<number[][]>()

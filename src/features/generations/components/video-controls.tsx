@@ -1,5 +1,6 @@
 "use client"
 
+import type { BlurMethod } from "@blurfield/js"
 import { Loader2, Trash2, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -30,21 +31,34 @@ export function VideoControls({
   const activeLayer = timeline.activeLayer
   const faceId = useVideoGenerationStore((state) => state.faceId)
   const setFaceId = useVideoGenerationStore((state) => state.setFaceId)
-  const blurMethod = useVideoGenerationStore((state) => state.blurMethod)
-  const setBlurMethod = useVideoGenerationStore((state) => state.setBlurMethod)
+  const defaultBlurMethod = useVideoGenerationStore((state) => state.blurMethod)
+  const setDefaultBlurMethod = useVideoGenerationStore((state) => state.setBlurMethod)
+  const updateLayer = useVideoGenerationStore((state) => state.updateLayer)
   const mediaId = useVideoGenerationStore((state) => state.mediaId)
+
+  // Edit the selected segment. The store-level value is only the default for
+  // newly created segments (used when no layer is selected).
+  const blurMethod = activeLayer?.blurMethod ?? defaultBlurMethod
+  const changeBlurMethod = (next: BlurMethod) => {
+    if (activeLayer) updateLayer(activeLayer.id, { blurMethod: next })
+    else setDefaultBlurMethod(next)
+  }
 
   return (
     <aside className="w-full shrink-0 space-y-6 border-t bg-sidebar p-4 md:w-[340px] md:overflow-y-auto md:border-l md:border-t-0 md:p-5">
       <div className="space-y-2">
-        <h2 className="text-sm font-semibold">Blur method</h2>
+        <h2 className="text-sm font-semibold">
+          Blur method{activeLayer ? " for selected segment" : ""}
+        </h2>
         <BlurMethodSelect
           value={blurMethod}
-          onChange={setBlurMethod}
+          onChange={changeBlurMethod}
           disabled={isBusy}
         />
         <p className="text-xs text-muted-foreground">
-          Applied to every blur segment in the video.
+          {activeLayer
+            ? "Applied only to the selected segment."
+            : "Default for new segments."}
         </p>
       </div>
 

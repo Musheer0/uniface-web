@@ -6,6 +6,8 @@ import type { BlurMethod } from "@blurfield/js";
 import { db } from "@/db/drizzle";
 import { generation } from "@/db/schema";
 import { updateGenerationStatus } from "@/generation/update-status";
+import { sendVideoFailureEmail, sendVideoSuccessEmail } from "@/lib/email";
+import { getCachedDownloadUrl } from "@/s3/get-download-url";
 
 import { inngest } from "./client";
 
@@ -80,7 +82,7 @@ export const createBlurVideoFunction = <TInput extends BlurVideoBaseRequest>({
 
         const { generation_id, user_id } = parsed.data;
 
-        await step.run("mark-generation-failed", async () => {
+        const marked = await step.run("mark-generation-failed", async () => {
           // Verify ownership before updating.
           const [job] = await db
             .select({ id: generation.id })
@@ -93,13 +95,24 @@ export const createBlurVideoFunction = <TInput extends BlurVideoBaseRequest>({
             )
             .limit(1);
 
-          if (!job) return;
+          if (!job) return false;
 
           await updateGenerationStatus(generation_id, {
             status: "FAILED",
             failure_reason: "Video processing failed",
           });
+          return true;
         });
+
+        if (marked) {
+          await step.run("send-failure-email", async () => {
+            await sendVideoFailureEmail({
+              userId: user_id,
+              generationId: generation_id,
+              failureReason: "An error occurred while processing your video.",
+            });
+          });
+        }
       },
 
       triggers: {
@@ -110,7 +123,7 @@ export const createBlurVideoFunction = <TInput extends BlurVideoBaseRequest>({
     async ({ event, step }) => {
       // STEP 1: Validate event
       const parsed = schema.safeParse(event.data);
-
+      console.log(event.data)
       if (!parsed.success) {
         throw new NonRetriableError(
           `Invalid blur-video event: ${parsed.error.message}`
@@ -118,7 +131,7 @@ export const createBlurVideoFunction = <TInput extends BlurVideoBaseRequest>({
       }
 
       const input = parsed.data;
-
+    
       // STEP 2: Fetch generation
       const job = await step.run("fetch-generation", async () => {
         const [result] = await db
@@ -176,6 +189,21 @@ export const createBlurVideoFunction = <TInput extends BlurVideoBaseRequest>({
           time_take: processingResult.timeTake,
           credits_consumed: processingResult.creditsConsumed,
         });
+      });
+
+      // STEP 6: Notify the owner with a presigned download link. Best-effort —
+      // a mail or presigning failure must not turn a finished job into a failure.
+      await step.run("send-success-email", async () => {
+        try {
+          const downloadUrl = await getCachedDownloadUrl(input.output_video_key);
+          await sendVideoSuccessEmail({
+            userId: input.user_id,
+            generationId: input.generation_id,
+            downloadUrl,
+          });
+        } catch (error) {
+          console.error("[video-email] Could not send success email:", error);
+        }
       });
 
       return {
