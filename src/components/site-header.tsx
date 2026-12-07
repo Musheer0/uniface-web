@@ -1,17 +1,24 @@
+"use client"
 import type { ReactNode } from "react"
 import { Separator } from "@/components/ui/separator"
-import { SidebarTrigger } from "@/components/ui/sidebar"
+import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar"
+import { cn } from "cn"
 
 type SiteHeaderProps = {
   /** Rendered when provided — takes precedence over `children`. */
   title?: string
   /** Rendered only when `title` is not provided. */
-  children?: ReactNode
+  children?: ReactNode,
+  right?:ReactNode
 }
 
-export function SiteHeader({ title, children }: SiteHeaderProps) {
+export function SiteHeader({ title, children,right }: SiteHeaderProps) {
+  const {open} = useSidebar()
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 px-4">
+    <header className={cn(
+      "flex border-b  shrink-0 items-center gap-2 px-4",
+      open ?"h-[65px]":"h-[49px]"
+    )}>
       <SidebarTrigger className="-ml-1" />
       <Separator
         orientation="vertical"
@@ -22,6 +29,7 @@ export function SiteHeader({ title, children }: SiteHeaderProps) {
       ) : (
         children
       )}
+      {right}
     </header>
   )
 }

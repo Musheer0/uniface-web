@@ -1,28 +1,33 @@
 import { db } from "@/db/drizzle";
-import { generation, media } from "@/db/schema";
+import { generation, generation_status, media } from "@/db/schema";
 import { DOWNLOAD_URL_EXPIRES_IN, GENERATION_CACHE_TTL } from "@/lib/constants";
 import { redis } from "@/redis/client";
-import { generationKey } from "@/redis/keys";
+import { generationKey, generationStatus } from "@/redis/keys";
 import { deleteObject } from "@/s3/delete-object";
 import { invalidateDownloadUrl } from "@/s3/get-download-url";
-import { createTRPCRouter, protectProcedure } from "@/trpc/init";
+import { baseProcedure, createTRPCRouter, protectProcedure } from "@/trpc/init";
 import { TRPCError } from "@trpc/server";
-import { and, desc, eq, lt } from "drizzle-orm";
+import { and, desc, eq, lt, or } from "drizzle-orm";
 import z from "zod";
 import { withMediaUrl } from "../media/router";
+import { generateProcedures } from "./generate";
+import { invalidateGeneration } from "./generate-shared";
+
+export { invalidateGeneration };
 
 type GenerationRow = typeof generation.$inferSelect;
 
-/** Drop the cached DTO for a generation. Never throws. */
-export const invalidateGeneration = async (
-  userId: string,
-  generationId: string,
-): Promise<void> => {
-  try {
-    await redis.del(generationKey(userId, generationId));
-  } catch (err) {
-    console.error(`[redis] DEL ${generationKey(userId, generationId)} failed`, err);
-  }
+/** Opaque cursor: creation time + id (tie-breaker for equal timestamps). */
+const encodeCursor = (row: GenerationRow) =>
+  `${row.createdAt.getTime()}:${row.id}`;
+
+const decodeCursor = (cursor: string) => {
+  const separator = cursor.indexOf(":");
+  if (separator === -1) return null;
+  const time = Number(cursor.slice(0, separator));
+  const id = cursor.slice(separator + 1);
+  if (!Number.isFinite(time) || !id) return null;
+  return { time: new Date(time), id };
 };
 
 /**
@@ -34,7 +39,11 @@ const toGenerationDTO = async (
   generationRow: GenerationRow,
   userId: string,
 ) => {
-  const { output_object_key: _outputObjectKey, ...rest } = generationRow;
+  const {
+    output_object_key: _outputObjectKey,
+    timestamps: storedTimestamps,
+    ...rest
+  } = generationRow;
   let output: Awaited<ReturnType<typeof withMediaUrl>> | null = null;
   if (generationRow.output_media_id) {
     const rows = await db
@@ -51,6 +60,11 @@ const toGenerationDTO = async (
   }
   return {
     ...rest,
+    // Stored in milliseconds; expose seconds to match the editor input.
+    timestamps: storedTimestamps.map(([start, end]) => [
+      start / 1000,
+      end / 1000,
+    ]),
     output,
     urlExpiresIn: DOWNLOAD_URL_EXPIRES_IN,
   };
@@ -59,8 +73,8 @@ const toGenerationDTO = async (
 export const GenerationRouters = createTRPCRouter({
   /**
    * Cursor-based list of the current user's generations, newest first.
-   * `cursor` is the last seen generation `id`; `nextCursor` is null at
-   * the end. Each item carries its output media `url` (null until ready).
+   * `cursor` encodes the last row's creation time + id; `nextCursor` is null
+   * at the end. Each item carries its output media `url` (null until ready).
    */
   getAll: protectProcedure
     .input(z.object({
@@ -69,15 +83,25 @@ export const GenerationRouters = createTRPCRouter({
     }))
     .query(async ({ ctx, input }) => {
       const userId = ctx.session.user.id;
+      const cursor = input.cursor ? decodeCursor(input.cursor) : null;
       const rows = await db
         .select()
         .from(generation)
         .where(
-          input.cursor
-            ? and(eq(generation.user_id, userId), lt(generation.id, input.cursor))
+          cursor
+            ? and(
+                eq(generation.user_id, userId),
+                or(
+                  lt(generation.createdAt, cursor.time),
+                  and(
+                    eq(generation.createdAt, cursor.time),
+                    lt(generation.id, cursor.id),
+                  ),
+                ),
+              )
             : eq(generation.user_id, userId),
         )
-        .orderBy(desc(generation.id))
+        .orderBy(desc(generation.createdAt), desc(generation.id))
         .limit(input.limit + 1);
       const hasMore = rows.length > input.limit;
       const page = hasMore ? rows.slice(0, -1) : rows;
@@ -86,7 +110,7 @@ export const GenerationRouters = createTRPCRouter({
       );
       return {
         items,
-        nextCursor: hasMore ? page[page.length - 1].id : null,
+        nextCursor: hasMore ? encodeCursor(page[page.length - 1]) : null,
       };
     }),
 
@@ -148,7 +172,7 @@ export const GenerationRouters = createTRPCRouter({
           try {
             await deleteObject(output.object_key);
           } catch {
-            console.error("Error deleting", output.object_key);
+            console.error("Error deleting outuput", output.object_key);
           }
           await invalidateDownloadUrl(output.object_key);
           await db
@@ -167,4 +191,5 @@ export const GenerationRouters = createTRPCRouter({
 
       return { deletedGeneration: true, deletedOutputMedia };
     }),
+  ...generateProcedures,
 })
